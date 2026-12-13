@@ -32,7 +32,7 @@ export interface GitHubStoreOptions {
   now?: () => number;
   /** Injectable for tests. Default setTimeout. */
   sleep?: (ms: number) => Promise<void>;
-  /** First backoff before retrying a 5xx; doubles each time. Default 300. */
+  /** First backoff before retrying a 5xx, or a write that got 409 for an unchanged file; doubles each time. Default 300. */
   retryBaseMs?: number;
 }
 
@@ -42,6 +42,8 @@ const ACCEPT_RAW = "application/vnd.github.raw+json";
 const DEFAULT_USER_AGENT = "mcp-commonplace";
 /** Retries after the first attempt, for 5xx responses only. */
 const MAX_RETRIES = 2;
+/** Retries of a write that got 409 while the file itself was unchanged (another commit moved the branch). */
+const MAX_HEAD_MOVED_RETRIES = 2;
 /** Tree levels fetched by the snapshot query; paths have at most 4 segments (DESIGN 2.1). */
 const TREE_DEPTH = 4;
 /** Git mode of a symbolic link (0o120000); such entries are never memory files. */
@@ -262,25 +264,35 @@ export class GitHubStore implements MemoryStore {
     if (expectedVersion !== null) body.sha = expectedVersion;
 
     try {
-      const { res, retried } = await this.request("PUT", url, { body });
-      if (res.ok) {
-        const json = (await readJson(res)) as { content?: { sha?: string } };
-        const version = json.content?.sha ?? (await gitBlobSha(content));
-        return { path, content, version };
-      }
-      if (res.status === 409 || res.status === 422) {
-        const message = await this.upstreamMessage(res);
-        if (res.status === 422 && !/\bsha\b/i.test(message)) {
-          throw new MemoryError("UPSTREAM_ERROR", `GitHub rejected the write to ${path}: ${message}`);
+      for (let attempt = 0; ; attempt++) {
+        const { res, retried } = await this.request("PUT", url, { body });
+        if (res.ok) {
+          const json = (await readJson(res)) as { content?: { sha?: string } };
+          const version = json.content?.sha ?? (await gitBlobSha(content));
+          return { path, content, version };
         }
-        const current = await this.currentVersion(path);
-        // A retried write may have landed on an attempt that answered 5xx: GitHub then sees our own content.
-        if (retried && typeof current === "string" && current === (await gitBlobSha(content))) {
-          return { path, content, version: current };
+        if (res.status === 409 || res.status === 422) {
+          const message = await this.upstreamMessage(res);
+          if (res.status === 422 && !/\bsha\b/i.test(message)) {
+            throw new MemoryError("UPSTREAM_ERROR", `GitHub rejected the write to ${path}: ${message}`);
+          }
+          // Read through the Contents API, never the snapshot cache, so the version is the branch's own.
+          const current = await this.currentVersion(path);
+          // A retried write may have landed on an attempt that answered 5xx: GitHub then sees our own content.
+          if (retried && typeof current === "string" && current === (await gitBlobSha(content))) {
+            return { path, content, version: current };
+          }
+          // GitHub also answers 409 when the branch moved under the write because of a commit to another file.
+          // This file is then still at the expected version, so the write is safe to send again; the sha in the
+          // body still guards it.
+          if (res.status === 409 && current === expectedVersion && attempt < MAX_HEAD_MOVED_RETRIES) {
+            await this.sleep(this.retryBaseMs * 2 ** attempt);
+            continue;
+          }
+          throw conflict(path, expectedVersion, current);
         }
-        throw conflict(path, expectedVersion, current);
+        throw await this.failure(res, "write");
       }
-      throw await this.failure(res, "write");
     } finally {
       this.cache.clear();
     }

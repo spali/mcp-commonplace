@@ -119,6 +119,8 @@ A line's age comes from its `at:` date (the file's `updated` as a fallback). Def
 - The version token is the Git blob SHA. `memory_read` returns it.
 - `memory_write` (overwrite), `memory_str_replace` and `memory_delete` need the version and fail with `VERSION_CONFLICT` (current version included) if the file changed. Creating a file fails with `ALREADY_EXISTS` if it exists.
 - `memory_append` needs no version. Appending commutes, so on a conflict the server re-reads and retries up to 3 times.
+- `memory_supersede` needs no version and retries in the same way. Given a `key`, it fails with `VERSION_CONFLICT` if a retry finds the key on a different line than the first attempt did (another client superseded it in between); `details.line_id` names that line.
+- A write that GitHub refuses with 409 while the file itself is unchanged (a commit to another file moved the branch) is sent again, at most twice; it is not reported as a conflict.
 - One commit per write. Message `memory: <tool> <path>` with trailers `Memory-Client`, `Memory-User` and `Memory-Tool`.
 
 ## Error codes
