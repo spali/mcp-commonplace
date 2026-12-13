@@ -37,7 +37,7 @@ Only GitHub ids in `ALLOWED_GITHUB_IDS` can complete sign-in, so adding the conn
 claude mcp add --transport http --scope user commonplace https://<worker>/mcp
 ```
 
-`--scope user` makes it available in every project. Then start `claude`, run `/mcp`, select `commonplace` and sign in in the browser. Claude Code uses a loopback callback on a random port (`http://localhost:<port>/callback`), which the default `ALLOWED_REDIRECT_HOSTS` already allows. Set the label to `claude-code`.
+`--scope user` makes it available in every project. Then start `claude`, run `/mcp`, select `commonplace` and sign in in the browser. Claude Code uses a loopback callback on a random port (`http://localhost:<port>/callback`), which the default `ALLOWED_REDIRECT_HOSTS` already allows, and so does the `ALLOWED_REDIRECT_URIS` example in `wrangler.toml`. Set the label to `claude-code`.
 
 ## Grok
 
@@ -54,7 +54,7 @@ If the consent page refuses with a message about the redirect host, read the hos
 ALLOWED_REDIRECT_HOSTS = "claude.ai,localhost,127.0.0.1,<grok-redirect-host>"
 ```
 
-Only add a host you recognise as Grok's.
+Only add a host you recognise as Grok's. If you have set `ALLOWED_REDIRECT_URIS`, hosts are not used for matching: add Grok's full callback URI to that list instead.
 
 ### Grok fallback: the brief
 

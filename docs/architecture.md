@@ -51,7 +51,7 @@ Each MCP request builds its own `McpServer` and tool context from that request's
 
 ## Configuration
 
-Vars (in `wrangler.toml`): `MCP_RESOURCE`, `ALLOWED_GITHUB_IDS`, `ALLOWED_REDIRECT_HOSTS`, `MEMORY_REPO`, `MEMORY_BRANCH`, `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL`. Secrets (via `wrangler secret put`): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MEMORY_GITHUB_TOKEN`. Any value still containing `<` or `>` is treated as a placeholder and stops the Worker serving.
+Vars (in `wrangler.toml`): `MCP_RESOURCE`, `ALLOWED_GITHUB_IDS`, `ALLOWED_REDIRECT_HOSTS`, `ALLOWED_REDIRECT_URIS` (optional), `MEMORY_REPO`, `MEMORY_BRANCH`, `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL`. Secrets (via `wrangler secret put`): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MEMORY_GITHUB_TOKEN`. Any value still containing `<` or `>` is treated as a placeholder and stops the Worker serving.
 
 ## Token lifetimes
 
@@ -62,7 +62,7 @@ Access tokens last 8 hours and refresh tokens 30 days. The allowlist is re-check
 - **Stateless `createMcpHandler`, not `McpAgent`.** `McpAgent` is deprecated (feature-frozen). The stateless handler serves Streamable HTTP at `/mcp` without Durable Objects. The trade-off is that server-to-client requests (sampling, pushed elicitation) are unavailable to 2025-era clients, which this server does not need.
 - **Own authorisation server.** GitHub OAuth apps lack discovery and dynamic registration, which MCP clients expect. The Worker is the authorisation server and GitHub is only the identity provider.
 - **Library consent helpers.** `workers-oauth-provider` 1.4.0 ships helpers that bind consent and upstream state to the browser and keep the request in server-side storage. Cloudflare's own demo still hand-rolls this, so we use the library.
-- **No client identity documents.** CIMD is off; clients register dynamically. The redirect host allowlist, not the client's claimed identity, is what stops codes reaching a stranger.
+- **No client identity documents.** CIMD is off; clients register dynamically. The redirect allowlist (hosts, or exact URIs when `ALLOWED_REDIRECT_URIS` is set), not the client's claimed identity, is what stops codes reaching a stranger.
 - **Tool result sizes.** Results are capped at 45,000 characters and paginated, so they stay inline in Claude Code (which moves text over 50,000 characters to a file) and well below claude.ai's roughly 150,000-character limit.
 
 ## Modes

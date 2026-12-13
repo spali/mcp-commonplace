@@ -69,9 +69,23 @@ cp wrangler.toml wrangler.local.toml
 | `MEMORY_BRANCH` | `main` unless you use another branch |
 | `MCP_RESOURCE` | leave the placeholder for now; you set it in step 7 |
 | `ALLOWED_REDIRECT_HOSTS` | keep `claude.ai,localhost,127.0.0.1`; see [clients.md](clients.md) for Grok |
+| `ALLOWED_REDIRECT_URIS` | optional, recommended: uncomment the example to allow only Claude's exact callbacks (see below) |
 | `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL` | optional, set both or neither |
 
 The Worker refuses to serve while any value still contains a `<placeholder>`, and it never reports the value, only the setting name.
+
+### Exact redirect URIs (optional)
+
+`ALLOWED_REDIRECT_HOSTS` lets any path on a listed host receive authorisation codes. `claude.ai` is shared by every Claude user, so for a tighter check set `ALLOWED_REDIRECT_URIS` to the exact callbacks your clients use:
+
+```toml
+ALLOWED_REDIRECT_URIS = "https://claude.ai/api/mcp/auth_callback,http://localhost/callback,http://127.0.0.1/callback"
+```
+
+- `https://claude.ai/api/mcp/auth_callback` is the callback Claude's connectors use (Claude Help Center, "Get started with custom connectors using remote MCP").
+- Claude Code listens on `http://localhost:<port>/callback` with a random port unless you pass `--callback-port` (Claude Code docs, "Connect Claude Code to tools via MCP"). Version 2.1.229 sent `http://127.0.0.1:<port>/callback` instead, which the third entry covers; drop it if you do not need it.
+
+When this setting is present it replaces the host check: each redirect URI must match an entry in scheme, host, port and path (host case aside), and `ALLOWED_REDIRECT_HOSTS` is not used for matching, though it is still validated. Entries must be https, or http on `localhost` or `127.0.0.1`, with no userinfo, query or fragment. A loopback entry without a port matches any port, as RFC 8252 section 7.3 asks for native apps; write a port to pin it. Leave the setting out to keep the host check exactly as before. If a client you trust is refused, look up its full callback URI in its documentation and add it to the list.
 
 ## 7. Deploy once to learn the URL
 

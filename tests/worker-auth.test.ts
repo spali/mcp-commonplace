@@ -230,6 +230,84 @@ describe("GET /authorize", () => {
   });
 });
 
+describe("exact redirect URIs (ALLOWED_REDIRECT_URIS)", () => {
+  const EXACT = { ALLOWED_REDIRECT_URIS: `${CLAUDE_CALLBACK},http://localhost/callback` };
+  const OTHER_PATH = "https://claude.ai/some/other/path";
+
+  it("shows consent for a listed URI, and for a loopback entry on any port", async () => {
+    for (const uri of [CLAUDE_CALLBACK, "http://localhost:3118/callback", "http://localhost:50123/callback"]) {
+      const res = await authHandler.fetch(get("/authorize"), makeEnv(fakeProvider({ request: authRequest(uri) }), EXACT));
+      expect(res.status, uri).toBe(200);
+    }
+  });
+
+  it("refuses another path on an allowed host before consent, although the host alone would pass", async () => {
+    expect((await authHandler.fetch(get("/authorize"), makeEnv(fakeProvider({ request: authRequest(OTHER_PATH) })))).status).toBe(200);
+
+    const provider = fakeProvider({ request: authRequest(OTHER_PATH) });
+    const res = await authHandler.fetch(get("/authorize"), makeEnv(provider, EXACT));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+    expect(provider.beginConsent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a loopback URI with another path or over 127.0.0.1 when only localhost is listed", async () => {
+    for (const uri of ["http://localhost:3118/evil", "http://127.0.0.1:3118/callback"]) {
+      const provider = fakeProvider({ request: authRequest(uri) });
+      expect((await authHandler.fetch(get("/authorize"), makeEnv(provider, EXACT))).status, uri).toBe(400);
+      expect(provider.beginConsent).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not redirect library errors to an unlisted path", async () => {
+    const provider = fakeProvider();
+    provider.parseAuthRequest.mockRejectedValueOnce(
+      new AuthorizationError("invalid_scope", { description: "bad", redirectUri: OTHER_PATH, state: "s" }),
+    );
+    const res = await authHandler.fetch(get("/authorize"), makeEnv(provider, EXACT));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+  });
+
+  it("re-checks on Allow and on Deny", async () => {
+    const approving = fakeProvider({ request: authRequest(OTHER_PATH) });
+    const approved = await authHandler.fetch(post("/authorize", { handle: "h", decision: "approve" }), makeEnv(approving, EXACT));
+    expect(approved.status).toBe(400);
+    expect(approved.headers.get("Location")).toBeNull();
+    expect(approving.beginUpstream).not.toHaveBeenCalled();
+
+    const denying = fakeProvider({ request: authRequest(OTHER_PATH) });
+    const denied = await authHandler.fetch(post("/authorize", { handle: "h", decision: "deny" }), makeEnv(denying, EXACT));
+    expect(denied.status).toBe(400);
+    expect(denied.headers.get("Location")).toBeNull();
+  });
+
+  it("re-checks in /callback before GitHub is asked and before any grant", async () => {
+    const provider = fakeProvider({ request: authRequest(OTHER_PATH) });
+    const calls = stubGitHub({ id: 1001, login: "alice" });
+    const res = await authHandler.fetch(get("/callback?code=gh-code&state=upstream-state-1"), makeEnv(provider, EXACT));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+    expect(calls).toHaveLength(0);
+    expect(provider.completeAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("completes in /callback for a listed URI", async () => {
+    const provider = fakeProvider();
+    stubGitHub({ id: 1001, login: "alice" });
+    const res = await authHandler.fetch(get("/callback?code=gh-code&state=upstream-state-1"), makeEnv(provider, EXACT));
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(`${CLAUDE_CALLBACK}?code=issued-code&state=client-state`);
+  });
+
+  it("refuses to serve when an entry is invalid", async () => {
+    const provider = fakeProvider();
+    const res = await authHandler.fetch(get("/authorize"), makeEnv(provider, { ALLOWED_REDIRECT_URIS: "http://claude.ai/api/mcp/auth_callback" }));
+    expect(res.status).toBe(500);
+    expect(provider.parseAuthRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /authorize", () => {
   it("on Allow, carries the normalised label and a PKCE S256 verifier to GitHub", async () => {
     const provider = fakeProvider();

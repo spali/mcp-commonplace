@@ -295,7 +295,7 @@ Each connection signs in separately and gets a label on the consent page (`claud
 ## Security model
 
 - An allowlist of numeric GitHub user ids, checked at sign-in and again on every request.
-- A redirect host allowlist, the OAuth library's consent helpers (confused-deputy protection) and PKCE S256.
+- A redirect allowlist (hosts, or exact callback URIs with `ALLOWED_REDIRECT_URIS`), the OAuth library's consent helpers (confused-deputy protection) and PKCE S256.
 - Tokens hashed in KV, props encrypted, 8-hour access tokens; the GitHub OAuth token is never stored.
 - A fine-grained storage token limited to one repo, held as a Worker secret.
 - A privacy filter on every write that refuses secrets, card numbers, bank and government ids, and personal health records. It is pattern based (regexes, checksums and word lists), so it is a safety net, not a guarantee.

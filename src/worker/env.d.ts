@@ -17,6 +17,11 @@ declare global {
       ALLOWED_GITHUB_IDS: string;
       /** Comma-separated redirect hosts; default "claude.ai,localhost,127.0.0.1". */
       ALLOWED_REDIRECT_HOSTS?: string;
+      /**
+       * Optional comma-separated exact redirect URIs, e.g. "https://claude.ai/api/mcp/auth_callback".
+       * When set, a redirect must match one of them and ALLOWED_REDIRECT_HOSTS is not used for matching.
+       */
+      ALLOWED_REDIRECT_URIS?: string;
       /** "owner/name" of the private memory repo. */
       MEMORY_REPO: string;
       /** Default "main". */

@@ -37,7 +37,7 @@ Both eras use one factory (`buildServer` in `src/mcp/register.ts`), so they cann
 | `subscriptions/listen` and list-changed notifications | 2026-07-28 | Not used. The SDK routes `subscriptions/listen`, but this server never changes its tool, prompt or template lists at runtime, and memory changes come from the client's own tool calls | `index.mjs:1172` |
 | `x-mcp-header` tool parameters | 2026-07-28 | Not used: no tool argument belongs in an HTTP header | `src-DdvbAHrR.mjs:4555` (SDK support exists) |
 | OAuth `iss` in the authorisation response (RFC 9207) | 2026-07-28 (SHOULD) | Supported by the OAuth library automatically; metadata advertises `authorization_response_iss_parameter_supported` | `@cloudflare/workers-oauth-provider/dist/oauth-provider.js:3471`, `:5791` |
-| Client ID Metadata Documents (CIMD) | 2025-11-25 onwards | Off on purpose (DESIGN section 3). Dynamic Client Registration stays on, though 2026-07-28 deprecates it; the redirect host allowlist is what stops codes reaching a stranger | `oauth-provider.js:3455`; `src/worker/index.ts`; `tests/worker-auth.test.ts` "publishes authorisation server metadata with DCR, S256 and no CIMD" |
+| Client ID Metadata Documents (CIMD) | 2025-11-25 onwards | Off on purpose (DESIGN section 3). Dynamic Client Registration stays on, though 2026-07-28 deprecates it; the redirect allowlist (hosts, or exact URIs) is what stops codes reaching a stranger | `oauth-provider.js:3455`; `src/worker/index.ts`; `tests/worker-auth.test.ts` "publishes authorisation server metadata with DCR, S256 and no CIMD" |
 
 ## What a 2025-era client loses
 

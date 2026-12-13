@@ -1,6 +1,6 @@
 // The Worker's default handler: landing page, consent, GitHub sign-in and the allowlist gate.
 // Flow (library helpers, see @cloudflare/workers-oauth-provider docs/upstream-sign-in.md):
-//   GET  /authorize  parseAuthRequest, redirect host check, describeConsent, beginConsent, consent page
+//   GET  /authorize  parseAuthRequest, redirect allowlist check, describeConsent, beginConsent, consent page
 //   POST /authorize  approveConsent (or denyConsent), beginUpstream with PKCE S256, 302 to GitHub
 //   GET  /callback   finishUpstream, GitHub token exchange, GET /user, allowlist, completeAuthorization
 // The GitHub token is used once to identify the user and is never stored.
@@ -12,7 +12,7 @@ import {
   type ConsentDescription,
   type ResumedUpstream,
 } from "@cloudflare/workers-oauth-provider";
-import { isAllowed, isRedirectAllowed, isValidClientLabel, normaliseClientLabel } from "./allowlist.ts";
+import { isAllowed, isRedirectPermitted, isValidClientLabel, normaliseClientLabel } from "./allowlist.ts";
 import { loadConfig, NOT_CONFIGURED_MESSAGE, type WorkerConfig } from "./config.ts";
 import { errorResponse, htmlResponse, pageHeaders, renderConsentPage, renderLandingPage } from "./consent-page.ts";
 
@@ -40,7 +40,7 @@ const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 const MSG = {
   redirectRefused:
-    "This app asked for access to be sent to an address this server does not allow. Nothing was shared. If you expected this to work, the server owner can add the host to ALLOWED_REDIRECT_HOSTS.",
+    "This app asked for access to be sent to an address this server does not allow. Nothing was shared. If you expected this to work, the server owner can add the address to ALLOWED_REDIRECT_URIS (or the host to ALLOWED_REDIRECT_HOSTS if that is not set).",
   badRequest: "This sign-in request is not valid. Start connecting again from your app.",
   expired: "This sign-in page has expired, was already used, or was opened in another browser. Start connecting again from your app.",
   unverifiedClient: "This app could not be verified. Start connecting again from your app.",
@@ -162,7 +162,7 @@ async function getAuthorize(request: Request, env: Env, cfg: WorkerConfig): Prom
   } catch (err) {
     // The library sets redirectTo only once client and redirect URI are validated. Even then,
     // never send anything to a host outside our own allowlist.
-    if (err instanceof AuthorizationError && err.redirectTo && err.redirectUri && isRedirectAllowed(err.redirectUri, cfg.allowedRedirectHosts)) {
+    if (err instanceof AuthorizationError && err.redirectTo && err.redirectUri && isRedirectPermitted(err.redirectUri, cfg)) {
       return redirect(err.redirectTo);
     }
     if (err instanceof AuthorizationError) return errorResponse(MSG.badRequest, 400);
@@ -170,8 +170,8 @@ async function getAuthorize(request: Request, env: Env, cfg: WorkerConfig): Prom
     throw err;
   }
 
-  // Redirect host allowlist: refuse here, before consent, and never redirect to the disallowed host.
-  if (!isRedirectAllowed(authReq.redirectUri, cfg.allowedRedirectHosts)) {
+  // Redirect allowlist: refuse here, before consent, and never redirect to the disallowed address.
+  if (!isRedirectPermitted(authReq.redirectUri, cfg)) {
     return errorResponse(MSG.redirectRefused, 400);
   }
 
@@ -204,7 +204,7 @@ async function postAuthorize(request: Request, env: Env, cfg: WorkerConfig, url:
   try {
     if (form.get("decision") !== "approve") {
       const denied = await oauth.denyConsent(request, handle);
-      if (!isRedirectAllowed(denied.request.redirectUri, cfg.allowedRedirectHosts)) {
+      if (!isRedirectPermitted(denied.request.redirectUri, cfg)) {
         return errorResponse(MSG.redirectRefused, 400);
       }
       return redirect(denied.redirectTo, denied.headers);
@@ -212,7 +212,7 @@ async function postAuthorize(request: Request, env: Env, cfg: WorkerConfig, url:
 
     const label = normaliseClientLabel(form.get("label"));
     const approved = await oauth.approveConsent(request, handle, { scope: [SCOPE] });
-    if (!isRedirectAllowed(approved.request.redirectUri, cfg.allowedRedirectHosts)) {
+    if (!isRedirectPermitted(approved.request.redirectUri, cfg)) {
       return errorResponse(MSG.redirectRefused, 400);
     }
     const verifier = newVerifier();
@@ -245,7 +245,7 @@ async function callback(request: Request, env: Env, cfg: WorkerConfig, url: URL)
     throw err;
   }
   const { request: original, data, headers } = resumed;
-  if (!isRedirectAllowed(original.redirectUri, cfg.allowedRedirectHosts)) {
+  if (!isRedirectPermitted(original.redirectUri, cfg)) {
     return errorResponse(MSG.redirectRefused, 400, headers);
   }
 

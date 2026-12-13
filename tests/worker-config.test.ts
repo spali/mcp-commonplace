@@ -26,6 +26,7 @@ describe("loadConfig", () => {
     expect(r.config.resource).toBe(VALID.MCP_RESOURCE);
     expect([...r.config.allowedGithubIds]).toEqual(["1001", "1002"]);
     expect(r.config.allowedRedirectHosts).toEqual(["claude.ai", "localhost", "127.0.0.1"]);
+    expect(r.config.allowedRedirectUris).toBeUndefined();
     expect(r.config.memoryRepo).toEqual({ owner: "alice", repo: "memory" });
     expect(r.config.memoryBranch).toBe("main");
     expect(r.config.commitAuthor).toBeUndefined();
@@ -105,6 +106,54 @@ describe("loadConfig", () => {
   it("validates redirect hosts", () => {
     expect(problems({ ...VALID, ALLOWED_REDIRECT_HOSTS: "https://claude.ai" }).join()).toMatch(/bare hostnames/);
     expect(problems({ ...VALID, ALLOWED_REDIRECT_HOSTS: "localhost:3000" }).join()).toMatch(/bare hostnames/);
+  });
+});
+
+describe("ALLOWED_REDIRECT_URIS", () => {
+  it("is unset by default, and blank counts as unset", () => {
+    for (const value of [undefined, "", "  "]) {
+      const r = loadConfig({ ...VALID, ALLOWED_REDIRECT_URIS: value });
+      expect(r.ok).toBe(true);
+      if (r.ok) expect(r.config.allowedRedirectUris).toBeUndefined();
+    }
+  });
+
+  it("parses exact redirect URIs alongside the hosts", () => {
+    const r = loadConfig({
+      ...VALID,
+      ALLOWED_REDIRECT_URIS: "https://claude.ai/api/mcp/auth_callback, http://localhost/callback,http://127.0.0.1/callback",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.config.allowedRedirectUris?.map((u) => `${u.protocol}//${u.hostname}${u.pathname} anyPort=${u.anyPort}`)).toEqual([
+      "https://claude.ai/api/mcp/auth_callback anyPort=false",
+      "http://localhost/callback anyPort=true",
+      "http://127.0.0.1/callback anyPort=true",
+    ]);
+    expect(r.config.allowedRedirectHosts).toEqual(["claude.ai", "localhost", "127.0.0.1"]);
+  });
+
+  it("rejects malformed, plain http, query and fragment entries without echoing them", () => {
+    for (const bad of [
+      "claude.ai",
+      "http://claude.ai/api/mcp/auth_callback",
+      "https://claude.ai/api/mcp/auth_callback?x=1",
+      "https://claude.ai/api/mcp/auth_callback#top",
+      "https://user:pw@claude.ai/cb",
+      "https://claude.ai/cb,not a url",
+    ]) {
+      const p = problems({ ...VALID, ALLOWED_REDIRECT_URIS: bad });
+      expect(p, bad).toEqual([
+        "ALLOWED_REDIRECT_URIS must hold absolute https URLs (http only on localhost or 127.0.0.1) without userinfo, query or fragment",
+      ]);
+    }
+    expect(problems({ ...VALID, ALLOWED_REDIRECT_URIS: " , " }).join()).toMatch(/at least one redirect URI/);
+  });
+
+  it("treats a placeholder as a problem", () => {
+    expect(problems({ ...VALID, ALLOWED_REDIRECT_URIS: "https://<grok-redirect-host>/cb" })).toEqual([
+      "ALLOWED_REDIRECT_URIS still holds a placeholder value",
+    ]);
   });
 });
 

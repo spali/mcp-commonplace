@@ -20,6 +20,12 @@ MCP_RESOURCE = "https://mcp-commonplace.<your-subdomain>.workers.dev/mcp"
 ALLOWED_GITHUB_IDS = "<your-numeric-github-id>"
 # Hosts that may receive authorisation codes (exact match; localhost and 127.0.0.1 on any port).
 ALLOWED_REDIRECT_HOSTS = "claude.ai,localhost,127.0.0.1"
+# Optional and stricter: exact redirect URIs. When set, a redirect must match one of these (scheme, host,
+# port and path; no query or fragment) and ALLOWED_REDIRECT_HOSTS is no longer used for matching.
+# Loopback entries written without a port match any port, because Claude Code listens on a random one
+# (RFC 8252 section 7.3); write a port, e.g. http://localhost:8080/callback, to pin it. The example covers
+# claude.ai and Claude Code (http://localhost:<port>/callback; v2.1.229 sent 127.0.0.1 instead).
+# ALLOWED_REDIRECT_URIS = "https://claude.ai/api/mcp/auth_callback,http://localhost/callback,http://127.0.0.1/callback"
 MEMORY_REPO = "<owner>/<private-memory-repo>"
 MEMORY_BRANCH = "main"
 # Optional commit author for memory writes; set both or neither.
