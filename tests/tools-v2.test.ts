@@ -147,6 +147,51 @@ describe("memory_supersede", () => {
     expect(content).toContain(`from:${TODAY} supersedes:${NEW_ID} -->`);
   });
 
+  /** A store whose first put lets another client write first, so that put conflicts and the tool retries. */
+  function racingStore(interfere: () => Promise<unknown>): { racing: MemoryStore; puts: () => number } {
+    let puts = 0;
+    const racing: MemoryStore = {
+      snapshot: (o) => store.snapshot(o),
+      get: (p) => store.get(p),
+      delete: (p, v, i) => store.delete(p, v, i),
+      put: async (p, c, v, i) => {
+        puts++;
+        if (puts === 1) await interfere();
+        return store.put(p, c, v, i);
+      },
+    };
+    return { racing, puts: () => puts };
+  }
+
+  it("by key, refuses on retry when another client superseded the line meanwhile", async () => {
+    const { racing, puts } = racingStore(() => supersedeLaunch());
+    const err = await expectCode(
+      call("memory_supersede", { path: "areas/snoozly.md", key: "snoozly.launch-date", new_line: "[stated] Snoozly launches on 2 June 2027." }, { ...ctx, store: racing }),
+      "VERSION_CONFLICT",
+    );
+    const current = (await store.get("areas/snoozly.md"))!.version;
+    expect(err.details).toEqual({ path: "areas/snoozly.md", key: "snoozly.launch-date", line_id: NEW_ID, expected_line_id: OLD_ID, current });
+    expect(err.hint).toContain(`line_id ${NEW_ID}`);
+    // Refused at once rather than retried, and the other client's supersede stands alone.
+    expect(puts()).toBe(1);
+    expect(store.commits).toHaveLength(1);
+    expect(await contentOf("areas/snoozly.md")).toBe(SUPERSEDED);
+  });
+
+  it("by key, retries a conflict from an unrelated edit when the key still names the same line", async () => {
+    const { racing, puts } = racingStore(async () => {
+      const f = (await store.get("areas/snoozly.md"))!;
+      const edited = f.content.replace("## History", "- [stated] Snoozly has a waitlist. <!-- by:grok at:2026-12-09 -->\n\n## History");
+      await store.put("areas/snoozly.md", edited, f.version, { tool: "memory_str_replace", actor: { client: "grok", user: "octocat" } });
+    });
+    const raced = await call("memory_supersede", { path: "areas/snoozly.md", key: "snoozly.launch-date", new_line: `[stated] ${NEW_TEXT}` }, { ...ctx, store: racing });
+    expect((raced.data?.superseded as { line_id: string }).line_id).toBe(OLD_ID);
+    expect(puts()).toBe(2);
+    const content = await contentOf("areas/snoozly.md");
+    expect(content).toContain("Snoozly has a waitlist.");
+    expect(content).toContain(`from:${TODAY} supersedes:${OLD_ID} -->`);
+  });
+
   it("gives NOT_FOUND for an unknown key, an unknown line_id and a missing file", async () => {
     const key = await expectCode(supersedeLaunch({ key: "snoozly.price" }), "NOT_FOUND");
     expect(key.hint).toMatch(/memory_append/);

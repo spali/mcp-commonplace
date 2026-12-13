@@ -376,6 +376,77 @@ describe("GitHubStore.put and delete", () => {
     await store.delete("topics/a.md", saved.version, info);
     expect(fake.files.has("topics/a.md")).toBe(false);
   });
+
+  // GitHub answers 409 when a commit to another file moved the branch during the write.
+  const headMoved = () => json(409, { message: "Reference update failed" });
+
+  it("sends a write again after a 409 when the file is still at the expected version", async () => {
+    const fake = new FakeGitHub();
+    await fake.seed({ "topics/a.md": "v1\n" });
+    const { store, sleeps } = makeStore(fake);
+    fake.queued.push(headMoved);
+    const saved = await store.put("topics/a.md", "v2\n", await gitBlobSha("v1\n"), info);
+    expect(saved.version).toBe(await gitBlobSha("v2\n"));
+    expect(fake.requests.map((r) => r.method)).toEqual(["PUT", "GET", "PUT"]);
+    expect((fake.requests[2]!.body as { sha: string }).sha).toBe(await gitBlobSha("v1\n"));
+    expect(sleeps).toEqual([300]);
+    expect(fake.commits).toHaveLength(1);
+  });
+
+  it("sends a create again after a 409 when the file still does not exist", async () => {
+    const fake = new FakeGitHub();
+    const { store } = makeStore(fake);
+    fake.queued.push(headMoved);
+    const saved = await store.put("topics/new.md", "x\n", null, info);
+    expect(saved.version).toBe(await gitBlobSha("x\n"));
+    expect(fake.requests.map((r) => r.method)).toEqual(["PUT", "GET", "PUT"]);
+    expect(fake.files.get("topics/new.md")?.content).toBe("x\n");
+  });
+
+  it("gives up with VERSION_CONFLICT after two such retries", async () => {
+    const fake = new FakeGitHub();
+    await fake.seed({ "topics/a.md": "v1\n" });
+    let puts = 0;
+    const fetch409: typeof fetch = async (input, init) => {
+      if (init?.method !== "PUT") return fake.fetch(input, init);
+      puts++;
+      return headMoved();
+    };
+    const { store, sleeps } = makeStore(fake, { fetch: fetch409, retryBaseMs: 100 });
+    const v1 = await gitBlobSha("v1\n");
+    const err = await caught(store.put("topics/a.md", "v2\n", v1, info));
+    expect(err.code).toBe("VERSION_CONFLICT");
+    expect(err.details).toEqual({ current: v1 });
+    expect(puts).toBe(3);
+    expect(sleeps).toEqual([100, 200]);
+  });
+
+  it("does not retry a 409 when the file changed, even with a cached snapshot holding the old version", async () => {
+    const fake = new FakeGitHub();
+    await fake.seed({ "topics/a.md": "v1\n" });
+    const { store, sleeps } = makeStore(fake);
+    await store.snapshot(); // cached for 30 s, with v1's sha
+    await fake.seed({ "topics/a.md": "theirs\n" }); // another client writes; the cache does not know
+    const before = fake.requests.length;
+    const err = await caught(store.put("topics/a.md", "mine\n", await gitBlobSha("v1\n"), info));
+    expect(err.code).toBe("VERSION_CONFLICT");
+    expect(err.details).toEqual({ current: await gitBlobSha("theirs\n") });
+    expect(fake.requests.slice(before).map((r) => r.method)).toEqual(["PUT", "GET"]);
+    expect(sleeps).toEqual([]);
+    expect(fake.files.get("topics/a.md")?.content).toBe("theirs\n");
+  });
+
+  it("does not retry a 422 sha mismatch on update", async () => {
+    const fake = new FakeGitHub();
+    await fake.seed({ "topics/a.md": "v1\n" });
+    const { store, sleeps } = makeStore(fake);
+    const v1 = await gitBlobSha("v1\n");
+    fake.queued.push(() => json(422, { message: `Invalid request.\n\n"sha" does not match topics/a.md` }));
+    const err = await caught(store.put("topics/a.md", "v2\n", v1, info));
+    expect(err.code).toBe("VERSION_CONFLICT");
+    expect(fake.requests.map((r) => r.method)).toEqual(["PUT", "GET"]);
+    expect(sleeps).toEqual([]);
+  });
 });
 
 describe("GitHubStore errors", () => {

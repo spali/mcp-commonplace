@@ -66,9 +66,10 @@ review_after: 2027-03-05
 ### 2.3 Concurrency, versions and audit
 
 1. **Version token = Git blob SHA** returned by the GitHub Contents API. `read` returns it; `write` (overwrite), `str_replace` and `delete` require it and fail with `VERSION_CONFLICT` (current version included) if the file changed. Creating a file requires that it does not exist.
-2. **`append` does not need a version**: appending is commutative, so on a 409 the server re-reads and retries up to 3 times.
-3. **One commit per write.** Message: `memory: <tool> <path>`, plus trailers `Memory-Client: claude-work`, `Memory-User: <github-login>`, `Memory-Tool: memory_append` (and `Memory-Client-Info` when the client sends a name). `git log --grep "Memory-Client: grok"` is the audit trail; nothing else to maintain.
-4. **Client label.** Chosen on the OAuth approval page (e.g. `claude-personal`, `claude-work`, `claude-code`, `grok`) and stored in the grant props, so every write is attributable even though both Claude accounts present the same client name. The MCP `clientInfo.name` is recorded too.
+2. **`append` does not need a version**: appending is commutative, so on a 409 the server re-reads and retries up to 3 times. `memory_supersede` needs no version either and retries the same way, but when it names the old fact by `key` and a retry finds that key on a different line (another client superseded it meanwhile), it fails with `VERSION_CONFLICT` rather than replace a line the caller has not seen.
+3. **A 409 is a conflict only if the file changed.** GitHub also answers 409 when a commit to another file moved the branch during the write. The store then reads the file through the Contents API (not the snapshot cache); if it is still at the expected version, it sends the write again, at most twice, with a short backoff. The expected SHA still guards each attempt.
+4. **One commit per write.** Message: `memory: <tool> <path>`, plus trailers `Memory-Client: claude-work`, `Memory-User: <github-login>`, `Memory-Tool: memory_append` (and `Memory-Client-Info` when the client sends a name). `git log --grep "Memory-Client: grok"` is the audit trail; nothing else to maintain.
+5. **Client label.** Chosen on the OAuth approval page (e.g. `claude-personal`, `claude-work`, `claude-code`, `grok`) and stored in the grant props, so every write is attributable even though both Claude accounts present the same client name. The MCP `clientInfo.name` is recorded too.
 
 ### 2.4 Tools
 
