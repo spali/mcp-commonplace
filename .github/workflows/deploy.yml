@@ -126,15 +126,22 @@ jobs:
         run: rm -f "$RUNNER_TEMP/worker-secrets.json"
 
       # A configured Worker answers 401 and asks for sign-in; 500 means a var or secret is missing.
+      # Waits up to 5 minutes: a new custom domain needs time for DNS and its certificate (HTTP 000 until then).
       - name: Check the live server
         env:
           MCP_RESOURCE: ${{ vars.MCP_RESOURCE }}
         run: |
           code=""
-          for attempt in 1 2 3 4 5 6; do
-            code="$(curl -s -o /dev/null -w '%{http_code}' "$MCP_RESOURCE" || true)"
+          for attempt in $(seq 1 30); do
+            code="$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' "$MCP_RESOURCE" || true)"
             [ "$code" = "401" ] && { echo "OK: $MCP_RESOURCE answers 401 and asks for sign-in."; exit 0; }
+            # A 500 will not fix itself by waiting.
+            [ "$code" = "500" ] && break
             sleep 10
           done
-          echo "::error::$MCP_RESOURCE answered HTTP $code, not 401. Run wrangler tail on the Worker and open the URL: the log names the missing setting."
+          if [ "$code" = "000" ]; then
+            echo "::error::$MCP_RESOURCE could not be reached. A new custom domain can take longer for DNS and its certificate: check again in a few minutes."
+          else
+            echo "::error::$MCP_RESOURCE answered HTTP $code, not 401. Run wrangler tail on the Worker and open the URL: the log names the missing setting."
+          fi
           exit 1
