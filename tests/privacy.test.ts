@@ -49,6 +49,10 @@ const SECRETS: Record<string, string> = {
   "openai project key": "sk-" + "proj-" + fake(40, 9),
   "anthropic-key": "sk-" + "ant-" + "api03-" + fake(40, 10),
   "google-api-key": "AI" + "za" + fake(35, 11),
+  "cloudflare user token": "cf" + "ut_" + fake(48, 18),
+  "cloudflare account token": "cf" + "at_" + fake(48, 19),
+  "cloudflare api key": "cf" + "k_" + fake(48, 20),
+  "cloudflare access service secret": "cf" + "ast_" + fake(48, 21),
 };
 
 const SECRET_RULE: Record<string, string> = {
@@ -64,6 +68,10 @@ const SECRET_RULE: Record<string, string> = {
   "openai project key": "openai-key",
   "anthropic-key": "anthropic-key",
   "google-api-key": "google-api-key",
+  "cloudflare user token": "cloudflare-token",
+  "cloudflare account token": "cloudflare-token",
+  "cloudflare api key": "cloudflare-token",
+  "cloudflare access service secret": "cloudflare-token",
 };
 
 const jwt = (header: Record<string, unknown>): string =>
@@ -79,10 +87,21 @@ describe("secrets", () => {
   }
 
   it("detects PEM, OpenSSH and PGP private key blocks", () => {
-    for (const kind of ["RSA PRIVATE KEY", "PRIVATE KEY", "OPENSSH PRIVATE KEY", "EC PRIVATE KEY", "PGP PRIVATE KEY BLOCK"]) {
+    const kinds = [
+      "RSA PRIVATE KEY",
+      "PRIVATE KEY",
+      "OPENSSH PRIVATE KEY",
+      "EC PRIVATE KEY",
+      "DSA PRIVATE KEY",
+      "ENCRYPTED PRIVATE KEY",
+      "PGP PRIVATE KEY BLOCK",
+    ];
+    for (const kind of kinds) {
       const text = "-----BEGIN " + kind + "-----\n" + fake(64) + "\n-----END " + kind + "-----";
       expect(rules(text)).toContain("private-key");
     }
+    // Indented under a YAML block scalar, as in a config file.
+    expect(rules("ssh_key: |\n  -----BEGIN " + "OPENSSH PRIVATE KEY-----\n  " + fake(64))).toContain("private-key");
   });
 
   it("ignores public keys and certificates", () => {
@@ -108,10 +127,35 @@ describe("secrets", () => {
     expect(rules(`Cloudflare deploy was commit ${"0123456789abcdef".repeat(2)}01234567`)).toEqual([]);
   });
 
+  it("detects prefixed Cloudflare credentials without a label, and ignores look-alikes", () => {
+    expect(rules("CLOUDFLARE_API_TOKEN=" + (SECRETS["cloudflare user token"] ?? ""))).toContain("cloudflare-token");
+    expect(rules("api_token: " + (SECRETS["cloudflare account token"] ?? ""))).toEqual(["cloudflare-token"]);
+    const negatives = [
+      "cf" + "ut_" + "x".repeat(40),
+      "cf" + "at_" + fake(39, 22),
+      "cf" + "ut_" + fake(70, 23),
+      "Prefixes are cfk_, cfut_ and cfat_ followed by 40 characters",
+      "Call cfat_rotate before the deploy",
+    ];
+    for (const n of negatives) expect(rules(n), n).not.toContain("cloudflare-token");
+  });
+
   it("detects JWTs whose header has alg, and ignores look-alikes", () => {
     expect(rules(`Authorization header was ${jwt({ alg: "HS256", typ: "JWT" })}`)).toContain("jwt");
     const noAlg = b64url(JSON.stringify({ foo: 1 })) + "." + b64url(JSON.stringify({ bar: 2 })) + ".sig";
     expect(rules(`value ${noAlg}`)).toEqual([]);
+  });
+
+  it("detects a Home Assistant style long-lived access token in YAML, env and header form", () => {
+    const payload = { iss: "0123456789abcdef0123456789abcdef", iat: 1765000000, exp: 2080360000 };
+    const token =
+      b64url(JSON.stringify({ alg: "HS256", typ: "JWT" })) + "." + b64url(JSON.stringify(payload)) + "." + fake(43, 24);
+    for (const text of [`token: ${token}`, `HA_TOKEN=${token}`, `Authorization: Bearer ${token}`, `"access_token": "${token}"`]) {
+      const found = rules(text);
+      expect(found, text.slice(0, 12)).toContain("jwt");
+      // The JWT rule claims the value first, so it is reported once.
+      expect(found, text.slice(0, 12)).not.toContain("credential-assignment");
+    }
   });
 
   it("detects credential assignments, including weak real passwords", () => {
@@ -121,6 +165,56 @@ describe("secrets", () => {
     expect(rules("**Password**: " + "Summer2026")).toContain("credential-assignment");
     expect(rules("https://api.example.com/v1?token=" + "abc123def456")).toContain("credential-assignment");
     expect(rules("passwd: " + "s3cr3tP4ss")).toContain("credential-assignment");
+  });
+
+  it("detects config-file credentials: YAML, env and JSON forms, Wi-Fi keys and short key names", () => {
+    const positives = [
+      "pwd: " + "Tr0ub4dor",
+      "PWD=" + "Tr0ub4dor",
+      "psk: " + '"Garden-Shed-2026"',
+      "wpa_psk=" + "Garden-Shed-2026",
+      "wpa_passphrase=" + "CorrectHorse42",
+      "  wifi_password: " + "Summer2026",
+      "MQTT_PASSWORD=" + "hunter2x",
+      "mqtt:\n  password: " + "'Summer2026'",
+      '{"client_' + 'secret": "' + fake(24, 25) + '"}',
+      "private_key: " + fake(24, 26),
+      "api_key: " + fake(24, 27),
+      "access_key = " + fake(20, 28),
+      "secret: " + fake(16, 29),
+    ];
+    for (const p of positives) expect(rules(p), p.slice(0, 8)).toContain("credential-assignment");
+  });
+
+  it("ignores Home Assistant and ESPHome secret references", () => {
+    const negatives = [
+      "password: !secret wifi_password",
+      "  password: !secret mqtt_password",
+      "api_key: !secret openai_api_key",
+      "token: !secret ha_long_lived_token",
+      "psk: !secret wifi_psk",
+      "token: !env_var HA_TOKEN",
+      "access_token: !input notify_token",
+      "wifi:\n  ssid: !secret wifi_ssid\n  password: !secret wifi_password",
+    ];
+    for (const n of negatives) expect(rules(n), n).toEqual([]);
+  });
+
+  it("ignores empty values, command substitution, paths and prose around the new key names", () => {
+    const negatives = [
+      "password:",
+      'password: ""',
+      "psk: <wifi-psk>",
+      "wpa_passphrase=${WIFI_PASS}",
+      "pwd=$(pwd)",
+      "PWD=/home/alex/projects",
+      "OLDPWD=/tmp",
+      "the password is stored in the vault",
+      "The Wi-Fi psk is printed on the router label",
+      "psk: see router label",
+      "pwd: current working directory",
+    ];
+    for (const n of negatives) expect(rules(n), n).toEqual([]);
   });
 
   it("ignores placeholders, references, types and prose", () => {
@@ -443,6 +537,7 @@ describe("line numbers and errors", () => {
       ...Object.values(SECRETS),
       jwt({ alg: "RS256" }),
       "changeme",
+      "Tr0ub4dor",
       "q8Zr2LmX7vNc4TbW9yKd3HsFp6GjA1eU",
       fake(40, 15),
       "4111111111111111",
@@ -457,6 +552,7 @@ describe("line numbers and errors", () => {
       ...Object.values(SECRETS).map((s) => `value ${s}`),
       `bearer ${values[Object.values(SECRETS).length]}`,
       "password=changeme",
+      "pwd: Tr0ub4dor",
       "blob q8Zr2LmX7vNc4TbW9yKd3HsFp6GjA1eU",
       `cloudflare ${fake(40, 15)}`,
       "card 4111111111111111",
@@ -529,6 +625,10 @@ describe("performance", () => {
     ["dotted jwt-like", ("eyJ" + "a".repeat(50) + ".").repeat(1200)],
     ["base64 run", fake(65536)],
     ["assignment spam", "password=".repeat(7281)],
+    ["short key spam", "pwd:psk=".repeat(8192)],
+    ["secret reference spam", "psk: !secret ".repeat(5041)],
+    ["cloudflare prefixes", "cfut_".repeat(13107)],
+    ["cloudflare prefix then run", "cfat_" + "a".repeat(65531)],
     ["iban-like", "GB82 ".repeat(13107)],
     ["sort code spam", "12-34-56 ".repeat(7281)],
     ["health spam", "my IVF ".repeat(9362)],

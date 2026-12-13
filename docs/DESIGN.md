@@ -104,7 +104,7 @@ One GitHub GraphQL request fetches the whole tree with blob text (nested to dept
 
 Refuses with `PRIVACY_REFUSED`, naming the category and a redacted snippet (never echoing the secret):
 
-1. **Secrets**: private key blocks, AWS, GitHub, Slack, Stripe, OpenAI, Anthropic, Google and Cloudflare token formats, JWTs, `password=`/`token=` assignments, and long high-entropy strings.
+1. **Secrets**: private key blocks (PEM, OpenSSH, PGP), AWS, GitHub, Slack, Stripe, OpenAI, Anthropic, Google and Cloudflare token formats (Cloudflare's prefixed `cfk_`, `cfut_`, `cfat_` and `cfast_` formats anywhere, older unprefixed tokens only next to a label), JWTs (such as Home Assistant long-lived access tokens), credential assignments in YAML, env and JSON form (`password=`, `pwd:`, `psk:`, `wpa_passphrase=`, `token=`, `"api_key": ...` and similar), and long high-entropy strings. Assignments whose value is a placeholder or a reference are allowed: `<...>`, `xxx`, `***`, `${VAR}`, `$(command)`, `process.env.X`, and the YAML tags `!secret name`, `!env_var NAME` and `!input name` used by Home Assistant and ESPHome.
 2. **Payment cards**: 13 to 19 digit runs that pass Luhn.
 3. **Bank and government IDs**: IBANs (mod-97), UK sort code with account number, National Insurance numbers, NHS numbers (mod-11 check), passport-style labelled numbers.
 4. **Personal health data**: personal health records about an identifiable person, such as diagnoses, test results with values, prescriptions and conditions tied to "I", "my" or a person, or anything in `people/`. Product-level facts ("Snoozly shows a weekly sleep summary") are allowed, so that memory about a health-related product can describe what the product does.

@@ -64,6 +64,14 @@ export const TOKEN_RULES: readonly TokenRule[] = [
     rule: "google-api-key",
     re: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
   },
+  {
+    // Scannable Cloudflare credentials: cfk_ (API key), cfut_ (user API token), cfat_ (account
+    // API token), cfast_ (Access service token secret). Prefix, a 40-character body, then a
+    // checksum whose length Cloudflare does not publish; bounded at 64 characters in all.
+    rule: "cloudflare-token",
+    re: /\bcf(?:k|ut|at|ast)_[A-Za-z0-9]{40,64}(?![A-Za-z0-9])/g,
+    valid: (v) => !PLACEHOLDER_BODY.test(v.slice(v.indexOf("_") + 1)),
+  },
 ];
 
 /** PEM / OpenSSH / PGP private key headers. */
@@ -76,7 +84,7 @@ export const JWT = /\beyJ[A-Za-z0-9_-]{5,2000}\.eyJ[A-Za-z0-9_-]{2,8000}\.[A-Za-
 export const AWS_SECRET_LABEL = /aws[\s\S]{0,30}secret|secret.?access.?key|aws_secret/i;
 export const AWS_SECRET_VALUE = /(?<![A-Za-z0-9/+=])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g;
 
-/** Cloudflare API tokens are only recognised with a label nearby. */
+/** Unprefixed (older) Cloudflare API tokens are only recognised with a label nearby. */
 export const CLOUDFLARE_LABEL = /cloudflare|\bCF_API_TOKEN\b|\bCF_[A-Z_]*TOKEN\b/i;
 export const CLOUDFLARE_VALUE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40}(?![A-Za-z0-9_-])/g;
 
@@ -85,17 +93,21 @@ export const CLOUDFLARE_VALUE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40}(?![A-Za-z0-
  * Group 1 is the key word, group 2 the separator, group 3 the value.
  */
 export const ASSIGNMENT =
-  /(passwords?|passwd|passphrase|secret|secret[_-]?key|client[_-]?secret|token|access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|api[_-]?key|apikey|access[_-]?key|private[_-]?key)["'*_]{0,2}\s{0,3}([:=])\s{0,3}["'`]?([^\s"'`,;)]{1,200})/gi;
+  /(passwords?|passwd|pwd|passphrase|psk|secret|secret[_-]?key|client[_-]?secret|token|access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|api[_-]?key|apikey|access[_-]?key|private[_-]?key)["'*_]{0,2}\s{0,3}([:=])\s{0,3}["'`]?([^\s"'`,;)]{1,200})/gi;
 
-/** Key words that hold a password: any non-placeholder value is a finding. */
-export const PASSWORD_KEYS = /^(?:passwords?|passwd|passphrase)$/i;
+/** Key words that hold a password: any non-placeholder value is a finding. A Wi-Fi PSK is one. */
+export const PASSWORD_KEYS = /^(?:passwords?|passwd|pwd|passphrase|psk)$/i;
 
 /** Values that are clearly placeholders, references or types, not credentials. */
 export const PLACEHOLDER_VALUES: readonly RegExp[] = [
   /^<[^>]*>?$/,
   /^\[[^\]]*\]?$/,
   /^\{\{?[^}]*\}?\}?$/,
-  /^\$\{?[A-Za-z_]/,
+  // $VAR, ${VAR} and $(command).
+  /^\$[({]?[A-Za-z_]/,
+  // YAML tags that point at a value kept elsewhere: Home Assistant and ESPHome `!secret name`
+  // and `!env_var NAME`, blueprint `!input name`. Tags are case-sensitive.
+  /^!(?:secret|env_var|input)$/,
   /^%[A-Za-z_]+%?$/,
   /^[xX*.\u2022#-]+$/,
   /^(?:your|my|insert|enter|replace|put|example|sample|dummy|fake|test)[-_ ]?/i,

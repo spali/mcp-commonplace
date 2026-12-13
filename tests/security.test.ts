@@ -58,3 +58,15 @@ describe("memory_str_replace privacy check", () => {
     expect(await codeOf(call("memory_str_replace", { path: "topics/joined.md", old: " and REMOVE", new: "", version }))).toBe("PRIVACY_REFUSED");
   });
 });
+
+describe("config-file secrets through memory_append", () => {
+  it("accepts a Home Assistant or ESPHome !secret reference", async () => {
+    const lines = ["[stated] The garage ESPHome node reads its Wi-Fi password: !secret wifi_password"];
+    expect(await codeOf(call("memory_append", { path: "topics/staging.md", lines }))).toBe("ok");
+  });
+
+  it("refuses the literal value the reference stands for", async () => {
+    const lines = ["[stated] The garage ESPHome node uses password: " + ["Garden", "Shed", "2026"].join("-")];
+    expect(await codeOf(call("memory_append", { path: "topics/staging.md", lines }))).toBe("PRIVACY_REFUSED");
+  });
+});
