@@ -1,0 +1,135 @@
+# Optional: deploys the Worker from GitHub Actions, so no Node is needed on your machine.
+# Setup, and every variable and secret it reads: docs/setup.md, "Deploy from GitHub Actions".
+#
+# It runs only when started by hand (Actions > Deploy > Run workflow), or on a pushed v* tag if the repository
+# variable DEPLOY_ON_TAG is "true". It never runs for pull requests. The deploy job uses the GitHub Environment
+# "production"; add required reviewers there to approve each deploy.
+name: Deploy
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# One deploy at a time; a second one waits instead of cancelling a deploy half way.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Type check, lint and tests
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_TAG == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.x
+          cache: npm
+      # Same install as CI. This job holds no secrets, so dependency install scripts run here, not in deploy.
+      - name: Install dependencies, including the optional model package
+        run: bash scripts/ci-install.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache
+          key: models-bge-small-ea104dac-reranker-280bcc27-${{ hashFiles('bench/corpus/**', 'tests/fixtures/**') }}
+          restore-keys: models-bge-small-ea104dac-reranker-280bcc27-
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  deploy:
+    name: Deploy to Cloudflare
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # No npm cache here: this job holds the Cloudflare token, so it restores nothing another run could have saved.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.x
+      # --ignore-scripts: no dependency install script runs in the job that holds the secrets. Wrangler works
+      # without them: esbuild and workerd ship their platform binaries as optional dependencies (kept, so no
+      # --omit=optional) and their install scripts only verify and optimise. onnxruntime-node is installed
+      # without its binary, which the Worker bundle never loads.
+      - name: Install dependencies without install scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Write the deploy config from repository variables
+        env:
+          MCP_RESOURCE: ${{ vars.MCP_RESOURCE }}
+          ALLOWED_GITHUB_IDS: ${{ vars.ALLOWED_GITHUB_IDS }}
+          ALLOWED_REDIRECT_HOSTS: ${{ vars.ALLOWED_REDIRECT_HOSTS }}
+          MEMORY_REPO: ${{ vars.MEMORY_REPO }}
+          MEMORY_BRANCH: ${{ vars.MEMORY_BRANCH }}
+          COMMIT_AUTHOR_NAME: ${{ vars.COMMIT_AUTHOR_NAME }}
+          COMMIT_AUTHOR_EMAIL: ${{ vars.COMMIT_AUTHOR_EMAIL }}
+          RERANK: ${{ vars.RERANK }}
+          OAUTH_KV_ID: ${{ vars.OAUTH_KV_ID }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
+          WORKER_DOMAIN: ${{ vars.WORKER_DOMAIN }}
+          VECTORIZE_INDEX: ${{ vars.VECTORIZE_INDEX }}
+          INDEX_KV_ID: ${{ vars.INDEX_KV_ID }}
+        run: node scripts/deploy-config.ts wrangler.deploy.toml
+
+      # Worker secrets come only from the secrets that are set; ones left unset keep their value on the Worker.
+      # GitHub reserves names starting with GITHUB_, hence GH_CLIENT_ID and GH_CLIENT_SECRET.
+      - name: Collect the Worker secrets that are set
+        env:
+          GH_CLIENT_ID: ${{ secrets.GH_CLIENT_ID }}
+          GH_CLIENT_SECRET: ${{ secrets.GH_CLIENT_SECRET }}
+          MEMORY_GITHUB_TOKEN: ${{ secrets.MEMORY_GITHUB_TOKEN }}
+        run: |
+          umask 077
+          jq -n '{
+              GITHUB_CLIENT_ID: env.GH_CLIENT_ID,
+              GITHUB_CLIENT_SECRET: env.GH_CLIENT_SECRET,
+              MEMORY_GITHUB_TOKEN: env.MEMORY_GITHUB_TOKEN
+            } | with_entries(select(.value != null and .value != ""))' > "$RUNNER_TEMP/worker-secrets.json"
+          echo "Worker secrets to upload: $(jq -r 'keys | join(", ") | if . == "" then "none" else . end' "$RUNNER_TEMP/worker-secrets.json")"
+
+      # --secrets-file uploads the secrets with the new version, in the same deploy; secrets not in the file
+      # are kept. The bindings table wrangler prints shows vars, never secret values.
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || { echo "::error::The secret CLOUDFLARE_API_TOKEN is not set"; exit 1; }
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::The secret CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
+          args=(deploy -c wrangler.deploy.toml --message "GitHub Actions ${GITHUB_SHA::12}")
+          if [ "$(jq length "$RUNNER_TEMP/worker-secrets.json")" -gt 0 ]; then
+            args+=(--secrets-file "$RUNNER_TEMP/worker-secrets.json")
+          fi
+          ./node_modules/.bin/wrangler "${args[@]}"
+
+      - name: Remove the secrets file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/worker-secrets.json"
+
+      # A configured Worker answers 401 and asks for sign-in; 500 means a var or secret is missing.
+      - name: Check the live server
+        env:
+          MCP_RESOURCE: ${{ vars.MCP_RESOURCE }}
+        run: |
+          code=""
+          for attempt in 1 2 3 4 5 6; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "$MCP_RESOURCE" || true)"
+            [ "$code" = "401" ] && { echo "OK: $MCP_RESOURCE answers 401 and asks for sign-in."; exit 0; }
+            sleep 10
+          done
+          echo "::error::$MCP_RESOURCE answered HTTP $code, not 401. Run wrangler tail on the Worker and open the URL: the log names the missing setting."
+          exit 1

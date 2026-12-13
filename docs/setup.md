@@ -1,6 +1,6 @@
 # Setup
 
-About 10 minutes. You need a GitHub account, a Cloudflare account (the free plan covers requests and KV; see the README's [Limits](../README.md#limits) for CPU) and Node 22.18 or later.
+About 10 minutes. You need a GitHub account, a Cloudflare account (the free plan covers requests and KV; see the README's [Limits](../README.md#limits) for CPU) and Node 22.18 or later (or no Node at all: see [Deploy from GitHub Actions](#deploy-from-github-actions)).
 
 **Fast path:** once you have the private repo, the storage token (step 2), your numeric id (step 3) and, optionally, a GitHub OAuth app (step 8), one command does the rest. It signs in to Cloudflare, creates the KV namespace, writes `wrangler.local.toml`, deploys and asks for the secrets with hidden input:
 
@@ -131,6 +131,71 @@ Then connect a client: [clients.md](clients.md).
 ## 12. Optional: rate-limit client registration
 
 Client registration at `/oauth/register` is open, as MCP clients require, and each registration uses one of the free plan's 1,000 KV writes a day. If you serve the Worker from your own domain on Cloudflare, add a rate-limiting rule for that path (Security > WAF > Rate limiting rules; the free plan includes one rule), for example 5 requests per 10 seconds per IP. Rules like this apply to zones you own, not to `workers.dev` addresses, so on `workers.dev` the risk is accepted and listed in [SECURITY.md](../SECURITY.md).
+
+## Deploy from GitHub Actions
+
+Optional. Instead of steps 4 to 7, 9 and 10 (and the setup script); steps 1 to 3, 8 and 11 stay, your fork of this repository can deploy the Worker itself with [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml). Your machine needs no Node; everything below happens on github.com and dash.cloudflare.com. The committed `wrangler.toml` keeps its placeholders: the workflow fills them from GitHub Actions variables into a generated `wrangler.deploy.toml` (with [`scripts/deploy-config.ts`](../scripts/deploy-config.ts), which checks the values with the Worker's own validator first) and uploads the Worker secrets with the deploy.
+
+The workflow runs only when you start it (**Actions** > **Deploy** > **Run workflow**), or on a pushed `v*` tag if you set the repository variable `DEPLOY_ON_TAG` to `true`. It never runs for pull requests. It first runs the type check, lint and tests, then the deploy job in the GitHub Environment `production`.
+
+### A. Cloudflare: account id, API token, KV namespace
+
+- **Account id:** shown on the **Workers & Pages** overview in dash.cloudflare.com (it is also the hex string in the address bar after `dash.cloudflare.com/`). On the same page, check that your account has a `workers.dev` subdomain (new accounts pick one there on first visit); a deploy from CI cannot choose it for you.
+- **API token:** your profile > **API Tokens** > **Create Token** > **Create Custom Token**, with:
+  - Permissions: **Account** > **Workers Scripts** > **Edit**. That is enough to create and deploy the Worker and set its secrets; binding the KV namespaces, Vectorize and Workers AI by name or id needs no extra permission.
+  - Only if you set `WORKER_DOMAIN`: also **Zone** > **Workers Routes** > **Edit**, with Zone Resources limited to that domain's zone.
+  - Account Resources: only your account. Optionally restrict the client IP ranges and set an expiry.
+- **KV namespace:** **Storage & Databases** > **KV** > **Create**, name it for example `mcp-commonplace-oauth`, and copy its id. (The name is free; the binding name `OAUTH_KV` is set by `wrangler.toml`.)
+
+Cloudflare documents the token for CI in [GitHub Actions](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/) and what each action needs in [Workers authorization](https://developers.cloudflare.com/workers/authorization/workers/).
+
+### B. Your Worker URL
+
+Before the first deploy you already know the URL: `https://<worker-name>.<your-workers.dev-subdomain>.workers.dev`, where the Worker name is `mcp-commonplace` unless you set `WORKER_NAME`. `MCP_RESOURCE` is that URL followed by `/mcp`; the OAuth app's callback (step 8) is that URL followed by `/callback`. With `WORKER_DOMAIN`, use `https://<that domain>` instead (the domain must be a zone on your Cloudflare account).
+
+### C. GitHub: environment, variables and secrets
+
+In your fork: **Settings** > **Environments** > **New environment**, name it `production`. Add yourself under **Required reviewers** so each deploy waits for your approval, and under **Deployment branches and tags** allow only `main` (and `v*` tags if you use `DEPLOY_ON_TAG`). Put the secrets below in this environment (**Environment secrets**), so only an approved deploy job can read them. The variables can be environment variables too, or repository variables (**Settings** > **Secrets and variables** > **Actions** > **Variables**); `DEPLOY_ON_TAG` must be a repository variable.
+
+Variables (not secret; they appear in the deploy log):
+
+| Variable | Required | Value |
+|---|---|---|
+| `MCP_RESOURCE` | yes | Worker URL plus `/mcp`, in canonical form (B) |
+| `ALLOWED_GITHUB_IDS` | yes | your numeric GitHub id (step 3), comma-separated for several |
+| `MEMORY_REPO` | yes | `owner/name` of the private memory repo |
+| `OAUTH_KV_ID` | yes | id of the KV namespace from A |
+| `ALLOWED_REDIRECT_HOSTS` | no | default `claude.ai,localhost,127.0.0.1`; see [clients.md](clients.md) for Grok |
+| `MEMORY_BRANCH` | no | default `main` |
+| `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL` | no | set both or neither |
+| `WORKER_NAME` | no | Worker name, default `mcp-commonplace` |
+| `WORKER_DOMAIN` | no | a custom domain such as `mcp.example.com`, added as a Custom Domain route |
+| `VECTORIZE_INDEX`, `INDEX_KV_ID` | no | hybrid search: the Vectorize index name and the INDEX_KV namespace id (see the end of `wrangler.toml` for how to create them); set both, and the workflow adds the `AI`, `VECTORIZE` and `INDEX_KV` bindings. Leave those blocks commented out in `wrangler.toml` |
+| `RERANK` | no | `on` adds the reranker to hybrid search |
+| `DEPLOY_ON_TAG` | no | `true` to also deploy on pushed `v*` tags (repository variable) |
+
+Secrets:
+
+| Secret | Required | Value |
+|---|---|---|
+| `CLOUDFLARE_API_TOKEN` | yes | the API token from A |
+| `CLOUDFLARE_ACCOUNT_ID` | yes | your Cloudflare account id |
+| `GH_CLIENT_ID` | first deploy | Client ID of the GitHub OAuth app (step 8); uploaded as the Worker secret `GITHUB_CLIENT_ID` |
+| `GH_CLIENT_SECRET` | first deploy | its client secret; uploaded as `GITHUB_CLIENT_SECRET` |
+| `MEMORY_GITHUB_TOKEN` | first deploy | the storage token (step 2) |
+
+GitHub does not allow secret names that start with `GITHUB_`, hence the `GH_` names. Each deploy uploads the Worker secrets that are set, together with the new version (`wrangler deploy --secrets-file`); a Worker secret whose GitHub secret is not set keeps its current value. So you can delete the three from GitHub after the first deploy and keep only the Cloudflare pair there, or keep them there to rotate: change the GitHub secret, run the workflow.
+
+### D. Run it
+
+**Actions** > **Deploy** > **Run workflow** on `main`, then approve the deploy job. The workflow fails with the setting's name (never its value) if a variable is missing or invalid, and at the end checks that `MCP_RESOURCE` answers `401`, as in step 11. Then connect a client: [clients.md](clients.md).
+
+### How the workflow is hardened
+
+- Actions are pinned to commit SHAs, as in CI; Dependabot updates them. The token has `contents: read` only, and checkout keeps no credentials.
+- The check job installs dependencies with their install scripts, like CI, but holds no secrets. The deploy job runs `npm ci --ignore-scripts` and uses no dependency cache, so no package install script and no cache another run saved ever runs next to the Cloudflare token. Wrangler works without install scripts: esbuild and workerd ship their binaries as optional dependencies, which stay installed (see [esbuild's notes on `--ignore-scripts`](https://esbuild.github.io/getting-started/#install-esbuild); do not add `--omit=optional` there, as esbuild cannot work with both).
+- The Worker secrets go into a temporary file readable only by the runner user, which the job deletes afterwards; they are never echoed.
+- Only one deploy runs at a time; a second one waits.
 
 ## Rotating and removing
 
