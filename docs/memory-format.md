@@ -129,7 +129,7 @@ A line's age comes from its `at:` date (the file's `updated` as a fallback). Def
 
 Every write, append and import is checked, and refused with `PRIVACY_REFUSED` naming the category and a redacted snippet:
 
-1. Secrets: private key blocks, common cloud and API token formats, JWTs, `password=` and `token=` assignments, long high-entropy strings.
+1. Secrets: private key blocks, common cloud and API token formats, JWTs, `password=`, `token=` and similar assignments (YAML, env and JSON forms; placeholders and references such as `${VAR}` or `!secret name` are allowed), long high-entropy strings.
 2. Payment card numbers (13 to 19 digits passing the Luhn check).
 3. Bank and government ids: IBANs, UK sort code with account number, National Insurance and NHS numbers, labelled passport numbers.
 4. Personal health records about an identifiable person, and any health data in `people/`. Product-level facts are allowed.
