@@ -279,7 +279,7 @@ To make Claude use it in every chat, paste the [suggested standing instruction](
 | `Unexpected HTTP 500` at the end of the script | Run `npx wrangler tail -c wrangler.local.toml`, open your connector URL in a browser, and read which setting is missing. |
 | Claude can't connect | Check the connector URL ends in `/mcp` and the OAuth client is **Register automatically**. To change auth settings, remove the connector and add it again. |
 
-Every step by hand, plus rotating tokens and removing everything: [docs/setup.md](docs/setup.md).
+Every step by hand, plus rotating tokens and removing everything: [docs/setup.md](docs/setup.md). To deploy from GitHub Actions instead, with no Node on your machine, see [Deploy from GitHub Actions](docs/setup.md#deploy-from-github-actions).
 
 ## Connecting clients
 
