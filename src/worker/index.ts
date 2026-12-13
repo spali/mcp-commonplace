@@ -10,7 +10,7 @@
 // - CIMD (clientIdMetadataDocumentEnabled) is off. Claude falls back to Dynamic Client Registration
 //   when the server does not advertise CIMD, and enabling it would add outbound fetches of
 //   client-chosen URLs (plus the global_fetch_strictly_public flag) for no gain here: the redirect
-//   host allowlist, not the client's identity, is what stops codes reaching a stranger.
+//   allowlist (exact URIs or hosts), not the client's identity, is what stops codes reaching a stranger.
 // - Each MCP request gets its own handler, server and ToolContext, built from that request's
 //   props, so no user, token or label can leak into another request.
 // - v2 hybrid search: the retrieval dependencies are built per request from the optional AI and

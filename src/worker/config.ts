@@ -1,13 +1,14 @@
 // Parse and validate the Worker's vars and secrets into a typed config.
 // Pure: no Workers imports, unit tested in plain Node. Problems name the setting, never its value,
 // so a misconfigured secret can be reported without leaking it.
-import { isLoopbackHost, parseHosts, parseIds } from "./allowlist.ts";
+import { isLoopbackHost, isValidHostname, parseHosts, parseIds, parseRedirectUris, type RedirectUri } from "./allowlist.ts";
 
 /** The vars and secrets config.ts reads; `Env` is assignable to this. */
 export interface ConfigInput {
   MCP_RESOURCE?: string;
   ALLOWED_GITHUB_IDS?: string;
   ALLOWED_REDIRECT_HOSTS?: string;
+  ALLOWED_REDIRECT_URIS?: string;
   MEMORY_REPO?: string;
   MEMORY_BRANCH?: string;
   COMMIT_AUTHOR_NAME?: string;
@@ -22,6 +23,11 @@ export interface WorkerConfig {
   resource: string;
   allowedGithubIds: ReadonlySet<string>;
   allowedRedirectHosts: readonly string[];
+  /**
+   * Exact redirect URIs from ALLOWED_REDIRECT_URIS. When set, they replace the host check:
+   * a redirect URI must match one of them and allowedRedirectHosts is not consulted.
+   */
+  allowedRedirectUris?: readonly RedirectUri[];
   memoryRepo: { owner: string; repo: string };
   memoryBranch: string;
   commitAuthor?: { name: string; email: string };
@@ -39,7 +45,6 @@ export const DEFAULT_BRANCH = "main";
 export const NOT_CONFIGURED_MESSAGE =
   "This server is not configured yet. The owner needs to set its vars and secrets (see the README).";
 
-const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const GITHUB_REPO = /^[A-Za-z0-9._-]{1,100}$/;
 const BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
@@ -80,6 +85,7 @@ const SETTINGS: Record<keyof ConfigInput, true> = {
   MCP_RESOURCE: true,
   ALLOWED_GITHUB_IDS: true,
   ALLOWED_REDIRECT_HOSTS: true,
+  ALLOWED_REDIRECT_URIS: true,
   MEMORY_REPO: true,
   MEMORY_BRANCH: true,
   COMMIT_AUTHOR_NAME: true,
@@ -125,8 +131,25 @@ export function loadConfig(env: ConfigInput): ConfigResult {
   if (!placeholder("ALLOWED_REDIRECT_HOSTS")) {
     hosts = parseHosts(usable("ALLOWED_REDIRECT_HOSTS") ?? DEFAULT_REDIRECT_HOSTS);
     if (hosts.length === 0) problems.push("ALLOWED_REDIRECT_HOSTS must list at least one host");
-    else if (hosts.some((h) => !HOSTNAME.test(h))) {
+    else if (hosts.some((h) => !isValidHostname(h))) {
       problems.push("ALLOWED_REDIRECT_HOSTS must hold bare hostnames (no scheme, port or path)");
+    }
+  }
+
+  // ALLOWED_REDIRECT_URIS: optional. When set, redirect URIs must match an entry exactly, and the
+  // hosts above are not used for matching (they are still validated, so a later switch back works).
+  let redirectUris: RedirectUri[] | undefined;
+  const urisRaw = usable("ALLOWED_REDIRECT_URIS");
+  if (urisRaw !== undefined) {
+    const { uris, invalid } = parseRedirectUris(urisRaw);
+    if (invalid.length > 0) {
+      problems.push(
+        "ALLOWED_REDIRECT_URIS must hold absolute https URLs (http only on localhost or 127.0.0.1) without userinfo, query or fragment",
+      );
+    } else if (uris.length === 0) {
+      problems.push("ALLOWED_REDIRECT_URIS must list at least one redirect URI, or be left unset");
+    } else {
+      redirectUris = uris;
     }
   }
 
@@ -179,6 +202,7 @@ export function loadConfig(env: ConfigInput): ConfigResult {
       resource: resource as string,
       allowedGithubIds: ids,
       allowedRedirectHosts: hosts,
+      ...(redirectUris ? { allowedRedirectUris: redirectUris } : {}),
       memoryRepo,
       memoryBranch: branch,
       ...(commitAuthor ? { commitAuthor } : {}),
