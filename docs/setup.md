@@ -146,7 +146,7 @@ Then connect a client: [clients.md](clients.md).
 
 Client registration at `/oauth/register` is open, as MCP clients require, and each registration uses one of the free plan's 1,000 KV writes a day. The sign-in and token endpoints can be reached without a token too.
 
-The Worker has built-in rate limiting with Cloudflare's [Workers Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). It works on `workers.dev` addresses as well as on your own domain, and nothing needs creating first. Uncomment the `[[ratelimits]]` blocks at the end of `wrangler.local.toml` and deploy again:
+The Worker has built-in rate limiting with Cloudflare's [Workers Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). It works on `workers.dev` addresses as well as on your own domain, and nothing needs creating first. Uncomment the `[[ratelimits]]` blocks at the end of `wrangler.local.toml` and deploy again (with [Deploy from GitHub Actions](#deploy-from-github-actions), set the variables `RATE_LIMIT_AUTH` and `RATE_LIMIT_MCP` instead):
 
 | Binding | Applies to | Key | Example |
 |---|---|---|---|
@@ -197,12 +197,16 @@ Variables (not secret; they appear in the deploy log):
 | `MEMORY_REPO` | yes | `owner/name` of the private memory repo |
 | `OAUTH_KV_ID` | yes | id of the KV namespace from A |
 | `ALLOWED_REDIRECT_HOSTS` | no | default `claude.ai,localhost,127.0.0.1`; see [clients.md](clients.md) for Grok |
+| `ALLOWED_REDIRECT_URIS` | no | exact redirect URIs, comma-separated; replaces the host check when set (see [Exact redirect URIs](#exact-redirect-uris-optional)) |
 | `MEMORY_BRANCH` | no | default `main` |
 | `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL` | no | set both or neither |
 | `WORKER_NAME` | no | Worker name, default `mcp-commonplace` |
 | `WORKER_DOMAIN` | no | a custom domain such as `mcp.example.com`, added as a Custom Domain route |
 | `VECTORIZE_INDEX`, `INDEX_KV_ID` | no | hybrid search: the Vectorize index name and the INDEX_KV namespace id (see the end of `wrangler.toml` for how to create them); set both, and the workflow adds the `AI`, `VECTORIZE` and `INDEX_KV` bindings. Leave those blocks commented out in `wrangler.toml` |
 | `RERANK` | no | `on` adds the reranker to hybrid search |
+| `RATE_LIMIT_AUTH` | no | rate limiting of the auth endpoints (step 12) as `limit/period`, e.g. `20/60`; period `10` or `60` seconds. Adds the `AUTH_RATE_LIMITER` binding |
+| `RATE_LIMIT_MCP` | no | rate limiting of `/mcp` (step 12), e.g. `300/60`. Adds the `MCP_RATE_LIMITER` binding. Each of the two works on its own; leave their blocks commented out in `wrangler.toml` |
+| `RATE_LIMIT_AUTH_NAMESPACE_ID`, `RATE_LIMIT_MCP_NAMESPACE_ID` | no | the limiters' `namespace_id`, default `1001` and `1002`; change them only if another rate limiter in your Cloudflare account uses those |
 | `DEPLOY_ON_TAG` | no | `true` to also deploy on pushed `v*` tags (repository variable) |
 
 Secrets:

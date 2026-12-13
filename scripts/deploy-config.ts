@@ -19,6 +19,7 @@ const VAR_KEYS = [
   "MCP_RESOURCE",
   "ALLOWED_GITHUB_IDS",
   "ALLOWED_REDIRECT_HOSTS",
+  "ALLOWED_REDIRECT_URIS",
   "MEMORY_REPO",
   "MEMORY_BRANCH",
   "COMMIT_AUTHOR_NAME",
@@ -31,6 +32,10 @@ const KV_ID = /^[0-9a-f]{32}$/;
 const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const INDEX_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+// Rate limits: "limit/period", a whole number of requests per 10 or 60 seconds (the only periods the binding takes).
+const RATE_LIMIT = /^([1-9][0-9]{0,8})\/(10|60)$/;
+// Rate limiter namespace ids: a positive integer, unique among the rate limiters in the Cloudflare account.
+const NAMESPACE_ID = /^[1-9][0-9]{0,9}$/;
 
 /**
  * Optional blocks appended to the config. Each is added only when its settings are set; to support another
@@ -40,10 +45,56 @@ interface OptionalBlock {
   name: string;
   /** Settings that switch the block on. Setting some but not all of them is an error. */
   settings: readonly string[];
+  /** Settings the block reads that have a default. Setting one while the block is off is an error. */
+  optional?: readonly string[];
   /** Bindings the block adds; the template must not already define them. */
   bindings: readonly string[];
   check: (get: (key: string) => string) => string[];
   render: (get: (key: string) => string) => string;
+}
+
+/** The two rate limiters (src/worker/rate-limit.ts), with the namespace ids wrangler.toml suggests. */
+const RATE_LIMITERS = [
+  { name: "auth rate limiting", binding: "AUTH_RATE_LIMITER", setting: "RATE_LIMIT_AUTH", namespace: "1001" },
+  { name: "MCP rate limiting", binding: "MCP_RATE_LIMITER", setting: "RATE_LIMIT_MCP", namespace: "1002" },
+] as const;
+
+type RateLimiter = (typeof RATE_LIMITERS)[number];
+
+const namespaceSetting = (limiter: RateLimiter): string => `${limiter.setting}_NAMESPACE_ID`;
+const namespaceOf = (limiter: RateLimiter, get: (key: string) => string): string => get(namespaceSetting(limiter)) || limiter.namespace;
+
+/** A [[ratelimits]] block. Its namespace id must differ from those of the limiters listed before it that are on. */
+function rateLimitBlock(limiter: RateLimiter, earlier: readonly RateLimiter[]): OptionalBlock {
+  return {
+    name: `${limiter.name} (${limiter.binding})`,
+    settings: [limiter.setting],
+    optional: [namespaceSetting(limiter)],
+    bindings: [limiter.binding],
+    check: (get) => {
+      const problems: string[] = [];
+      if (!RATE_LIMIT.test(get(limiter.setting))) {
+        problems.push(`${limiter.setting} must be "limit/period", a whole number of requests per 10 or 60 seconds, e.g. "20/60"`);
+      }
+      const namespace = namespaceOf(limiter, get);
+      if (!NAMESPACE_ID.test(namespace)) problems.push(`${namespaceSetting(limiter)} must be a positive integer, e.g. "${limiter.namespace}"`);
+      for (const other of earlier) {
+        if (get(other.setting) !== "" && namespaceOf(other, get) === namespace) {
+          problems.push(`${namespaceSetting(limiter)} and ${namespaceSetting(other)} must differ (defaults ${limiter.namespace} and ${other.namespace})`);
+        }
+      }
+      return problems;
+    },
+    render: (get) => {
+      const match = RATE_LIMIT.exec(get(limiter.setting));
+      return [
+        "[[ratelimits]]",
+        `name = ${tomlString(limiter.binding)}`,
+        `namespace_id = ${tomlString(namespaceOf(limiter, get))}`,
+        `simple = { limit = ${Number(match?.[1])}, period = ${Number(match?.[2])} }`,
+      ].join("\n");
+    },
+  };
 }
 
 const OPTIONAL_BLOCKS: readonly OptionalBlock[] = [
@@ -69,6 +120,8 @@ const OPTIONAL_BLOCKS: readonly OptionalBlock[] = [
         `id = ${tomlString(get("INDEX_KV_ID"))}`,
       ].join("\n"),
   },
+  // Each rate limiter is independent; see wrangler.toml and docs/setup.md step 12.
+  ...RATE_LIMITERS.map((limiter, i) => rateLimitBlock(limiter, RATE_LIMITERS.slice(0, i))),
 ];
 
 /** A TOML basic string. JSON's escapes (\" \\ \n \t \uXXXX ...) are all valid TOML escapes. */
@@ -108,15 +161,20 @@ export function buildDeployConfig(template: string, settings: Settings): BuildRe
   const enabled: string[] = [];
   for (const block of OPTIONAL_BLOCKS) {
     const set = block.settings.filter(has);
-    if (set.length === 0) continue;
+    if (set.length === 0) {
+      const stray = (block.optional ?? []).filter(has);
+      if (stray.length > 0) problems.push(`${stray.join(", ")} only applies with ${block.settings.join(", ")}, which is not set`);
+      continue;
+    }
     if (set.length < block.settings.length) {
       problems.push(`${block.name} needs all of ${block.settings.join(", ")}; missing ${block.settings.filter((k) => !has(k)).join(", ")}`);
       continue;
     }
     problems.push(...block.check(get));
+    // Most bindings are named by `binding = "..."`; [[ratelimits]] blocks use `name = "..."`.
     for (const binding of block.bindings) {
-      if (lines.some((l) => new RegExp(`^binding\\s*=\\s*"${binding}"`).test(l))) {
-        problems.push(`wrangler.toml already has the ${binding} binding; leave it commented out when ${block.settings.join(", ")} are set`);
+      if (lines.some((l) => new RegExp(`^(?:binding|name)\\s*=\\s*"${binding}"`).test(l))) {
+        problems.push(`wrangler.toml already has the ${binding} binding; leave it commented out when ${block.settings.join(", ")} ${block.settings.length === 1 ? "is" : "are"} set`);
       }
     }
     enabled.push(block.name);

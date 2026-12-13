@@ -32,7 +32,8 @@ describe("buildDeployConfig", () => {
     expect(toml).toContain('ALLOWED_REDIRECT_HOSTS = "claude.ai,localhost,127.0.0.1"');
     const active = toml.split("\n").filter((l) => !l.trimStart().startsWith("#"));
     expect(active.some((l) => /<[^>]*>/.test(l))).toBe(false);
-    expect(active.some((l) => l.startsWith("[ai]") || l.startsWith("routes"))).toBe(false);
+    expect(active.some((l) => l.startsWith("[ai]") || l.startsWith("routes") || l.startsWith("[[ratelimits]]"))).toBe(false);
+    expect(active.some((l) => l.startsWith("ALLOWED_REDIRECT_URIS"))).toBe(false);
   });
 
   it("names every missing required setting", () => {
@@ -60,6 +61,16 @@ describe("buildDeployConfig", () => {
     expect(toml).toMatch(/^RERANK = "on"$/m);
   });
 
+  it("uncomments ALLOWED_REDIRECT_URIS in place and checks it with the Worker's validator", () => {
+    const uris = "https://claude.ai/api/mcp/auth_callback,http://localhost/callback";
+    const toml = build({ ALLOWED_REDIRECT_URIS: uris });
+    expect(toml.split("\n")).toContain(`ALLOWED_REDIRECT_URIS = "${uris}"`);
+    expect(toml).not.toMatch(/^#\s*ALLOWED_REDIRECT_URIS\s*=/m);
+    const found = problems({ ...BASE, ALLOWED_REDIRECT_URIS: "http://evil.example/cb" });
+    expect(found.some((p) => p.startsWith("ALLOWED_REDIRECT_URIS must"))).toBe(true);
+    expect(found.join("\n")).not.toContain("evil.example");
+  });
+
   it("requires both commit author settings", () => {
     expect(problems({ ...BASE, COMMIT_AUTHOR_NAME: "Bot" })).toContain("COMMIT_AUTHOR_NAME and COMMIT_AUTHOR_EMAIL must be set together");
   });
@@ -85,5 +96,58 @@ describe("buildDeployConfig", () => {
     const template = `${TEMPLATE}\n[ai]\nbinding = "AI"\n`;
     const result = buildDeployConfig(template, { ...BASE, VECTORIZE_INDEX: "idx", INDEX_KV_ID: KV });
     expect(result.ok).toBe(false);
+  });
+
+  it("adds each rate limiter on its own, with the default namespace ids", () => {
+    const auth = build({ RATE_LIMIT_AUTH: "20/60" });
+    expect(auth).toMatch(/^\[\[ratelimits\]\]\nname = "AUTH_RATE_LIMITER"\nnamespace_id = "1001"\nsimple = \{ limit = 20, period = 60 \}$/m);
+    expect(auth).not.toMatch(/^name = "MCP_RATE_LIMITER"$/m);
+
+    const mcp = build({ RATE_LIMIT_MCP: "300/10" });
+    expect(mcp).toMatch(/^\[\[ratelimits\]\]\nname = "MCP_RATE_LIMITER"\nnamespace_id = "1002"\nsimple = \{ limit = 300, period = 10 \}$/m);
+    expect(mcp).not.toMatch(/^name = "AUTH_RATE_LIMITER"$/m);
+
+    const both = buildDeployConfig(TEMPLATE, { ...BASE, RATE_LIMIT_AUTH: " 20/60 ", RATE_LIMIT_MCP: "300/60" });
+    expect(both.ok && both.enabled).toEqual(["auth rate limiting (AUTH_RATE_LIMITER)", "MCP rate limiting (MCP_RATE_LIMITER)"]);
+  });
+
+  it("takes rate limiter namespace ids from settings and keeps them apart", () => {
+    const toml = build({ RATE_LIMIT_AUTH: "20/60", RATE_LIMIT_AUTH_NAMESPACE_ID: "4711", RATE_LIMIT_MCP: "300/60", RATE_LIMIT_MCP_NAMESPACE_ID: "4712" });
+    expect(toml).toMatch(/^name = "AUTH_RATE_LIMITER"\nnamespace_id = "4711"$/m);
+    expect(toml).toMatch(/^name = "MCP_RATE_LIMITER"\nnamespace_id = "4712"$/m);
+    expect(problems({ ...BASE, RATE_LIMIT_AUTH: "20/60", RATE_LIMIT_MCP: "300/60", RATE_LIMIT_MCP_NAMESPACE_ID: "1001" })).toEqual([
+      "RATE_LIMIT_MCP_NAMESPACE_ID and RATE_LIMIT_AUTH_NAMESPACE_ID must differ (defaults 1002 and 1001)",
+    ]);
+    // Only the limiters that are on count: MCP alone may use 1001.
+    expect(build({ RATE_LIMIT_MCP: "300/60", RATE_LIMIT_MCP_NAMESPACE_ID: "1001" })).toMatch(/^namespace_id = "1001"$/m);
+  });
+
+  it("rejects malformed rate limits and namespace ids without echoing them", () => {
+    for (const value of ["20", "20/30", "0/60", "20/60s", "-5/60", "20 / 60", "1e3/60"]) {
+      const found = problems({ ...BASE, RATE_LIMIT_AUTH: value });
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatch(/^RATE_LIMIT_AUTH must be "limit\/period"/);
+    }
+    for (const value of ["0", "abc", "-1", "10.5"]) {
+      expect(problems({ ...BASE, RATE_LIMIT_MCP: "300/60", RATE_LIMIT_MCP_NAMESPACE_ID: value })).toEqual([
+        'RATE_LIMIT_MCP_NAMESPACE_ID must be a positive integer, e.g. "1002"',
+      ]);
+    }
+  });
+
+  it("refuses a rate limiter namespace id without its limit", () => {
+    expect(problems({ ...BASE, RATE_LIMIT_AUTH_NAMESPACE_ID: "4711" })).toEqual([
+      "RATE_LIMIT_AUTH_NAMESPACE_ID only applies with RATE_LIMIT_AUTH, which is not set",
+    ]);
+  });
+
+  it("refuses to add a rate limiter the template already defines", () => {
+    const template = `${TEMPLATE}\n[[ratelimits]]\nname = "MCP_RATE_LIMITER"\nnamespace_id = "1002"\nsimple = { limit = 300, period = 60 }\n`;
+    const result = buildDeployConfig(template, { ...BASE, RATE_LIMIT_MCP: "300/60" });
+    expect(result.ok ? [] : result.problems).toEqual([
+      "wrangler.toml already has the MCP_RATE_LIMITER binding; leave it commented out when RATE_LIMIT_MCP is set",
+    ]);
+    // The other limiter is still fine.
+    expect(buildDeployConfig(template, { ...BASE, RATE_LIMIT_AUTH: "20/60" }).ok).toBe(true);
   });
 });

@@ -73,6 +73,7 @@ jobs:
           MCP_RESOURCE: ${{ vars.MCP_RESOURCE }}
           ALLOWED_GITHUB_IDS: ${{ vars.ALLOWED_GITHUB_IDS }}
           ALLOWED_REDIRECT_HOSTS: ${{ vars.ALLOWED_REDIRECT_HOSTS }}
+          ALLOWED_REDIRECT_URIS: ${{ vars.ALLOWED_REDIRECT_URIS }}
           MEMORY_REPO: ${{ vars.MEMORY_REPO }}
           MEMORY_BRANCH: ${{ vars.MEMORY_BRANCH }}
           COMMIT_AUTHOR_NAME: ${{ vars.COMMIT_AUTHOR_NAME }}
@@ -83,6 +84,10 @@ jobs:
           WORKER_DOMAIN: ${{ vars.WORKER_DOMAIN }}
           VECTORIZE_INDEX: ${{ vars.VECTORIZE_INDEX }}
           INDEX_KV_ID: ${{ vars.INDEX_KV_ID }}
+          RATE_LIMIT_AUTH: ${{ vars.RATE_LIMIT_AUTH }}
+          RATE_LIMIT_AUTH_NAMESPACE_ID: ${{ vars.RATE_LIMIT_AUTH_NAMESPACE_ID }}
+          RATE_LIMIT_MCP: ${{ vars.RATE_LIMIT_MCP }}
+          RATE_LIMIT_MCP_NAMESPACE_ID: ${{ vars.RATE_LIMIT_MCP_NAMESPACE_ID }}
         run: node scripts/deploy-config.ts wrangler.deploy.toml
 
       # Worker secrets come only from the secrets that are set; ones left unset keep their value on the Worker.
